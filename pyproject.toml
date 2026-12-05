@@ -17,6 +17,7 @@ dependencies = [
     "pytest==9.2.0",
     "jinja2==3.1.6",
     "matplotlib==3.11.2",
+    "streamlit==1.68.0",
 ]
 
 [tool.pytest.ini_options]

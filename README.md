@@ -1,17 +1,17 @@
 # YubiValuate-CQR: Illiquid Fixed-Income Valuation & Uncertainty Calibration Engine
 
-Production-grade fixed-income valuation and distribution-free uncertainty quantification engine for illiquid Indian corporate bonds.
+Fixed-income valuation and distribution-free uncertainty calibration for illiquid corporate bonds.
 
-## Architecture Overview
+## Architecture
 
-1. **Nelson-Siegel DCF + Heteroscedastic Market Simulator (`src/data_generator.py`)**
-   Generates strictly disjoint `train` (3,000), `calibration` (1,200), `test_normal` (900), and out-of-sample `test_shock` (900) bond datasets using a Nelson-Siegel G-Sec yield curve, credit/sector/illiquidity spreads, semi-annual DCF clean pricing, and non-linear heteroscedastic noise.
-2. **Multi-Quantile LightGBM + Split CQR (`src/valuation_engine.py`)**
-   Trains deterministic LightGBM quantile regressors (median + 80%, 90%, and 95% bounds) on `train`, applies finite-sample split conformal calibration on `calibration`, and enforces zero quantile crossings via post-processing rearrangement (`_enforce_monotonicity()`).
+1. **Market Simulator (`src/data_generator.py`)**
+   Generates strictly disjoint `train` (3,000), `calibration` (1,200), `test_normal` (900), and `test_shock` (900) datasets using a Nelson-Siegel G-Sec yield curve, credit/sector/illiquidity spreads, semi-annual DCF clean pricing (`par = 100.0`), and heteroscedastic noise.
+2. **Split CQR Engine (`src/valuation_engine.py`)**
+   Trains deterministic LightGBM quantile regressors (median plus 80%, 90%, and 95% bounds) on `train`, calibrates finite-sample non-conformity quantiles `Q_hat` on `calibration`, and applies row-wise rearrangement (`_enforce_monotonicity`) to guarantee zero quantile crossings.
 3. **Adaptive Conformal Inference (`src/adaptive_calibrator.py`)**
-   Wraps `CQRValuationEngine` with Gibbs & Candès online Adaptive Conformal Inference (`alpha_{t+1} = alpha_t + gamma * (target_alpha - err_t)`) to restore target coverage during out-of-sample liquidity shocks.
+   Wraps `CQRValuationEngine` with Gibbs & Candes online updates (`alpha_{t+1} = alpha_t + gamma * (target_alpha - err_t)`) to restore coverage during out-of-sample liquidity shocks.
 
-## One-Command Execution (Completes in < 3 minutes)
+## One-Command Execution (< 3 minutes)
 
 ### Docker
 ```bash
@@ -27,10 +27,17 @@ Or directly:
 pytest -v && python -m src.main
 ```
 
+### Optional Interactive Workbench (Streamlit)
+```bash
+make ui
+```
+Runs `python -m streamlit run src/app.py` for interactive single-bond pricing, nested interval visualization, and ACI shock simulation.
+
 ## Repository Structure
 
 ```text
 .
+├── .streamlit/config.toml
 ├── Dockerfile
 ├── Makefile
 ├── pyproject.toml
@@ -38,6 +45,7 @@ pytest -v && python -m src.main
 ├── SUBMISSION.md
 ├── src/
 │   ├── __init__.py
+│   ├── app.py
 │   ├── config.py
 │   ├── data_generator.py
 │   ├── valuation_engine.py
@@ -53,6 +61,6 @@ pytest -v && python -m src.main
 
 ## Output Artifacts
 
-Running `python -m src.main` generates:
-- `outputs/benchmarks.json`: Exact point accuracy (`MAE`, `RMSE`, `MAPE`), empirical coverage (`80%`, `90%`, `95%`), `mean_interval_width_90`, `winkler_score_90`, and latency/throughput metrics.
-- `outputs/audit_report.html`: Self-contained HTML Calibration & Uncertainty Audit Report with embedded base64 diagnostic charts (Calibration Curve, Heteroscedastic Uncertainty Scaling, and Liquidity Shock Recovery).
+`python -m src.main` writes:
+- `outputs/benchmarks.json`: Point accuracy (`MAE`, `RMSE`, `MAPE`), empirical coverage (`80%`, `90%`, `95%`), `mean_interval_width_90`, `winkler_score_90`, and latency metrics.
+- `outputs/audit_report.html`: Self-contained HTML audit tear-sheet with base64-embedded diagnostic charts.

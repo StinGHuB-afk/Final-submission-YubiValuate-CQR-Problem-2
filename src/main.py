@@ -23,7 +23,6 @@ def _evaluate_aci_shock(
     y_shock: pd.Series,
     static_metrics: dict[str, float],
 ) -> tuple[dict[str, float], pd.DataFrame]:
-    """Evaluate AdaptiveConformalWrapper across 80%, 90%, and 95% confidence levels."""
     aci = AdaptiveConformalWrapper(engine)
     aci_90 = aci.predict_stream_adaptive(X_shock, y_shock, target_alpha=0.10, gamma=0.05)
     aci_80 = aci.predict_stream_adaptive(X_shock, y_shock, target_alpha=0.20, gamma=0.05)
@@ -55,8 +54,6 @@ def _evaluate_aci_shock(
 def _benchmark_latency(
     engine: CQRValuationEngine, X_sample: pd.DataFrame
 ) -> dict[str, float]:
-    """Benchmark single-bond p50/p95/p99 latency and 1,000-bond batch throughput."""
-    # Single-bond sequential latency over 200 calls
     latencies_ms: list[float] = []
     n_rows = len(X_sample)
     for i in range(200):
@@ -65,7 +62,6 @@ def _benchmark_latency(
         _ = engine.predict(row)
         latencies_ms.append((time.perf_counter() - t0) * 1000.0)
 
-    # Batch throughput on 1,000 bonds
     X_1000 = pd.concat([X_sample, X_sample.iloc[: 1000 - n_rows]], axis=0)
     t_batch_start = time.perf_counter()
     _ = engine.predict(X_1000)
@@ -81,49 +77,47 @@ def _benchmark_latency(
 
 
 def _print_summary_table(benchmarks: dict[str, Any]) -> None:
-    """Print a clean formatted summary table to stdout."""
     header = (
-        f"{'Regime / Method':<28} | {'MAE':>7} | {'RMSE':>7} | "
-        f"{'Cov80':>7} | {'Cov90':>7} | {'Cov95':>7} | {'Width90':>8} | {'Winkler90':>9}"
+        f"{'Regime':<26} {'MAE':>7} {'RMSE':>7} "
+        f"{'Cov-80':>7} {'Cov-90':>7} {'Cov-95':>7} {'Width-90':>9} {'Winkler-90':>11}"
     )
-    sep = "-" * len(header)
-    print("\n" + sep)
-    print("YUBI ILLIQUID BOND VALUATION & UNCERTAINTY CALIBRATION BENCHMARKS")
-    print(sep)
+    rule = "-" * len(header)
+    print(rule)
     print(header)
-    print(sep)
+    print(rule)
 
-    rows = [
+    rows = (
         ("Test Normal (Static CQR)", benchmarks["test_normal"]),
-        ("Test Shock (Static CQR)", benchmarks["test_shock_static"]),
-        ("Test Shock (Adaptive ACI)", benchmarks["test_shock_aci"]),
-    ]
+        ("Test Shock  (Static CQR)", benchmarks["test_shock_static"]),
+        ("Test Shock  (Adaptive ACI)", benchmarks["test_shock_aci"]),
+    )
     for label, m in rows:
         print(
-            f"{label:<28} | {m['MAE']:7.4f} | {m['RMSE']:7.4f} | "
-            f"{m['empirical_coverage_80']*100:6.2f}% | {m['empirical_coverage_90']*100:6.2f}% | "
-            f"{m['empirical_coverage_95']*100:6.2f}% | {m['mean_interval_width_90']:8.4f} | "
-            f"{m['winkler_score_90']:9.4f}"
+            f"{label:<26} {m['MAE']:7.4f} {m['RMSE']:7.4f} "
+            f"{m['empirical_coverage_80'] * 100:6.2f}% {m['empirical_coverage_90'] * 100:6.2f}% "
+            f"{m['empirical_coverage_95'] * 100:6.2f}% {m['mean_interval_width_90']:9.4f} "
+            f"{m['winkler_score_90']:11.4f}"
         )
-    print(sep)
+
+    print(rule)
     lat = benchmarks["latency"]
     print(
-        f"Train+Calibrate: {lat['train_calibrate_sec']:.3f}s | "
-        f"Single-Bond Latency (p50/p95/p99): "
-        f"{lat['single_bond_p50_ms']:.2f} / {lat['single_bond_p95_ms']:.2f} / {lat['single_bond_p99_ms']:.2f} ms | "
+        f"Train+Cal: {lat['train_calibrate_sec']:.3f}s | "
+        f"Single Latency p50/p95/p99: "
+        f"{lat['single_bond_p50_ms']:.2f}/{lat['single_bond_p95_ms']:.2f}/{lat['single_bond_p99_ms']:.2f} ms | "
         f"Batch 1k: {lat['batch_1000_sec']:.4f}s ({lat['batch_throughput_bonds_per_sec']:.0f} bonds/s)"
     )
-    print(sep + "\n")
+    print(rule)
 
 
 def run_pipeline(output_dir: Path | str = Path("outputs")) -> dict[str, Any]:
-    """Execute the full simulation, training, calibration, evaluation, and reporting pipeline."""
+    """Run market simulation, CQR training/calibration, evaluation, and reporting."""
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    sim = IlliquidBondMarketSimulator(SimulationConfig(random_seed=42))
-    splits = sim.generate_splits(n_samples=6000)
-
+    splits = IlliquidBondMarketSimulator(SimulationConfig(random_seed=42)).generate_splits(
+        n_samples=6000
+    )
     train_df = splits["train"]
     cal_df = splits["calibration"]
     test_normal_df = splits["test_normal"]
@@ -181,8 +175,7 @@ def run_pipeline(output_dir: Path | str = Path("outputs")) -> dict[str, Any]:
     )
 
     _print_summary_table(benchmarks)
-    print(f"Saved benchmarks to: {benchmarks_path}")
-    print(f"Saved HTML audit report to: {report_path}")
+    print(f"Artifacts: {benchmarks_path}, {report_path}")
     return benchmarks
 
 

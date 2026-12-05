@@ -9,18 +9,12 @@ from src.valuation_engine import CQRValuationEngine
 
 
 class AdaptiveConformalWrapper:
-    """Online Adaptive Conformal Inference (Gibbs & Candès) wrapper around CQRValuationEngine.
-
-    Dynamically adjusts the miscoverage level `alpha_t` in response to observed
-    prediction-interval misses on a sequential market stream, preserving target
-    coverage during out-of-sample liquidity shocks and volatility regime shifts.
-    """
+    """Gibbs & Candès online Adaptive Conformal Inference wrapper around CQRValuationEngine."""
 
     def __init__(self, engine: CQRValuationEngine) -> None:
         self.engine: CQRValuationEngine = engine
 
     def _resolve_confidence_level(self, target_alpha: float) -> float:
-        """Match `1 - target_alpha` to a calibrated confidence level on the engine."""
         desired_cl = 1.0 - target_alpha
         for cl in self.engine.confidence_levels:
             if np.isclose(cl, desired_cl, atol=1e-6):
@@ -37,18 +31,7 @@ class AdaptiveConformalWrapper:
         target_alpha: float = 0.10,
         gamma: float = 0.05,
     ) -> pd.DataFrame:
-        """Run sequential Adaptive Conformal Inference on an incoming bond stream.
-
-        Args:
-            X_stream: Feature DataFrame ordered in observation sequence.
-            y_stream: Observed clean prices corresponding row-by-row to X_stream.
-            target_alpha: Long-run target miscoverage rate (e.g. 0.10 for 90% coverage).
-            gamma: Learning rate for online `alpha_t` updates.
-
-        Returns:
-            DataFrame with `point_estimate`, `lower_adaptive`, `upper_adaptive`,
-            `alpha_t`, `covered`, and `rolling_coverage_50`.
-        """
+        """Run sequential Adaptive Conformal Inference over an ordered bond quote stream."""
         if not (0.0 < target_alpha < 1.0):
             raise ValueError(f"target_alpha must be in (0, 1), got {target_alpha}.")
         if gamma <= 0.0:
@@ -81,16 +64,10 @@ class AdaptiveConformalWrapper:
             q_level = min(1.0, float(np.ceil((n_cal + 1) * q_prob)) / n_cal)
             q_t = float(np.quantile(cal_scores, q_level, method="higher"))
 
-            l_raw = float(lower_raw[t] - q_t)
-            p_raw = float(point_raw[t])
-            u_raw = float(upper_raw[t] + q_t)
-
-            # Enforce strict monotonicity: lower <= point_estimate <= upper
-            l_t, p_t, u_t = sorted((l_raw, p_raw, u_raw))
-
-            y_t = float(y_arr[t])
-            is_covered = bool(l_t <= y_t <= u_t)
-            err_t = 0.0 if is_covered else 1.0
+            l_t, p_t, u_t = sorted(
+                (float(lower_raw[t] - q_t), float(point_raw[t]), float(upper_raw[t] + q_t))
+            )
+            is_covered = bool(l_t <= float(y_arr[t]) <= u_t)
 
             point_out[t] = p_t
             lower_out[t] = l_t
@@ -98,16 +75,15 @@ class AdaptiveConformalWrapper:
             alpha_out[t] = alpha_t
             covered_out[t] = is_covered
 
-            alpha_t = float(
-                np.clip(alpha_t + gamma * (target_alpha - err_t), 0.005, 0.50)
-            )
+            # Gibbs & Candes online miscoverage update clamped to prevent degenerate bounds
+            err_t = 0.0 if is_covered else 1.0
+            alpha_t = float(np.clip(alpha_t + gamma * (target_alpha - err_t), 0.005, 0.50))
 
         rolling_cov = (
             pd.Series(covered_out, index=X_stream.index, dtype=np.float64)
             .rolling(window=50, min_periods=1)
             .mean()
         )
-
         return pd.DataFrame(
             {
                 "point_estimate": point_out,

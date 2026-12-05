@@ -15,15 +15,14 @@ from src.valuation_engine import CQRValuationEngine
 
 
 @pytest.fixture(scope="module")
-def market_splits():
-    """Generate deterministic 6000-sample market dataset."""
-    sim = IlliquidBondMarketSimulator(SimulationConfig(random_seed=42))
-    return sim.generate_splits(n_samples=6000)
+def market_splits() -> dict[str, pd.DataFrame]:
+    return IlliquidBondMarketSimulator(SimulationConfig(random_seed=42)).generate_splits(
+        n_samples=6000
+    )
 
 
 @pytest.fixture(scope="module")
-def calibrated_engine(market_splits):
-    """Fit and calibrate CQRValuationEngine on train and calibration splits."""
+def calibrated_engine(market_splits: dict[str, pd.DataFrame]) -> CQRValuationEngine:
     train_df = market_splits["train"]
     cal_df = market_splits["calibration"]
 
@@ -33,11 +32,11 @@ def calibrated_engine(market_splits):
     return engine
 
 
-def test_invariant_1_guardrail_against_uncalibrated_inference(market_splits) -> None:
-    """Invariant 1: Calling predict() on an uncalibrated engine must raise ValueError/RuntimeError."""
+def test_invariant_1_guardrail_against_uncalibrated_inference(
+    market_splits: dict[str, pd.DataFrame],
+) -> None:
     train_df = market_splits["train"]
-    test_df = market_splits["test_normal"]
-    X_test = test_df.drop(columns=["clean_price"])
+    X_test = market_splits["test_normal"].drop(columns=["clean_price"])
 
     unfitted = CQRValuationEngine(ModelConfig(random_seed=42))
     with pytest.raises((ValueError, RuntimeError)):
@@ -52,7 +51,6 @@ def test_invariant_1_guardrail_against_uncalibrated_inference(market_splits) -> 
 def test_invariant_2_adversarial_ood_stability_and_zero_crossing(
     calibrated_engine: CQRValuationEngine,
 ) -> None:
-    """Invariant 2: 500 extreme OOD bonds must yield finite values and 100% monotonicity."""
     rng = np.random.default_rng(42)
     n_adv = 500
 
@@ -86,8 +84,8 @@ def test_invariant_2_adversarial_ood_stability_and_zero_crossing(
         "uncertainty_bps",
     ]
     numeric_vals = preds[numeric_cols].to_numpy(dtype=np.float64)
-    assert not np.isnan(numeric_vals).any(), "Found NaN in adversarial OOD predictions"
-    assert not np.isinf(numeric_vals).any(), "Found Inf in adversarial OOD predictions"
+    assert not np.isnan(numeric_vals).any(), "NaN in adversarial OOD predictions"
+    assert not np.isinf(numeric_vals).any(), "Inf in adversarial OOD predictions"
 
     assert (preds["lower_95"] <= preds["lower_90"]).all()
     assert (preds["lower_90"] <= preds["lower_80"]).all()
@@ -98,40 +96,34 @@ def test_invariant_2_adversarial_ood_stability_and_zero_crossing(
 
 
 def test_invariant_3_rating_tier_uncertainty_ordering(
-    market_splits, calibrated_engine: CQRValuationEngine
+    market_splits: dict[str, pd.DataFrame], calibrated_engine: CQRValuationEngine
 ) -> None:
-    """Invariant 3: Sub-investment/lower-rated bonds must have wider 90% intervals than AAA/AA+."""
     test_df = market_splits["test_normal"]
     preds = calibrated_engine.predict(test_df.drop(columns=["clean_price"]))
 
     low_rated_mask = test_df["credit_rating_score"] >= 6
     high_rated_mask = test_df["credit_rating_score"] <= 2
-
     assert low_rated_mask.sum() >= 30
     assert high_rated_mask.sum() >= 30
 
-    mean_width_low_rated = float(np.mean(preds.loc[low_rated_mask, "interval_width_90"]))
-    mean_width_high_rated = float(np.mean(preds.loc[high_rated_mask, "interval_width_90"]))
-
-    assert mean_width_low_rated > mean_width_high_rated, (
-        f"Expected lower-rated width ({mean_width_low_rated:.4f}) > "
-        f"AAA/AA+ width ({mean_width_high_rated:.4f})"
+    width_low = float(np.mean(preds.loc[low_rated_mask, "interval_width_90"]))
+    width_high = float(np.mean(preds.loc[high_rated_mask, "interval_width_90"]))
+    assert width_low > width_high, (
+        f"Expected lower-rated width ({width_low:.4f}) > AAA/AA+ width ({width_high:.4f})"
     )
 
 
 def test_invariant_4_liquidity_shock_recovery_aci_vs_static(
-    market_splits, calibrated_engine: CQRValuationEngine
+    market_splits: dict[str, pd.DataFrame], calibrated_engine: CQRValuationEngine
 ) -> None:
-    """Invariant 4: ACI must achieve empirical coverage in [0.85, 0.95] on test_shock."""
     shock_df = market_splits["test_shock"]
     X_shock = shock_df.drop(columns=["clean_price"])
     y_shock = shock_df["clean_price"]
 
-    static_preds = calibrated_engine.predict(X_shock)
-    static_metrics = calibrated_engine.metrics(y_shock, static_preds)
-
-    aci = AdaptiveConformalWrapper(calibrated_engine)
-    aci_preds = aci.predict_stream_adaptive(
+    static_cov = calibrated_engine.metrics(y_shock, calibrated_engine.predict(X_shock))[
+        "empirical_coverage_90"
+    ]
+    aci_preds = AdaptiveConformalWrapper(calibrated_engine).predict_stream_adaptive(
         X_shock, y_shock, target_alpha=0.10, gamma=0.05
     )
 
@@ -146,19 +138,15 @@ def test_invariant_4_liquidity_shock_recovery_aci_vs_static(
     assert (aci_preds["lower_adaptive"] <= aci_preds["point_estimate"]).all()
     assert (aci_preds["point_estimate"] <= aci_preds["upper_adaptive"]).all()
 
-    aci_coverage = float(aci_preds["covered"].mean())
-    static_coverage = static_metrics["empirical_coverage_90"]
-
-    assert 0.85 <= aci_coverage <= 0.95, (
-        f"ACI shock coverage {aci_coverage:.4f} outside [0.85, 0.95] "
-        f"(static CQR coverage was {static_coverage:.4f})"
+    aci_cov = float(aci_preds["covered"].mean())
+    assert 0.85 <= aci_cov <= 0.95, (
+        f"ACI shock coverage {aci_cov:.4f} outside [0.85, 0.95] (static={static_cov:.4f})"
     )
 
 
 def test_invariant_5_latency_sla_benchmark(
-    market_splits, calibrated_engine: CQRValuationEngine
+    market_splits: dict[str, pd.DataFrame], calibrated_engine: CQRValuationEngine
 ) -> None:
-    """Invariant 5: Batch inference on 1,000 bonds must complete under 1.0s on CPU."""
     base_df = market_splits["test_normal"].drop(columns=["clean_price"])
     X_1000 = pd.concat([base_df, base_df.iloc[: 1000 - len(base_df)]], axis=0)
     assert len(X_1000) == 1000
